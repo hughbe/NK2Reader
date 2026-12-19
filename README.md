@@ -29,4 +29,4 @@ for row in file.rows {
 ```
 
 [Docs/NICK.md](Docs/NICK.md) describes the `.NICK` format, where Outlook keeps the file, the registry values that
-control it, and which versions of Outlook read and write it.
+control it, and which versions of Outlook read and write it. [Docs/OutlookBugs.md](Docs/OutlookBugs.md) lists the ways Outlook mishandles the file.

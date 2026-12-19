@@ -40,6 +40,7 @@ of an earlier session is not included.
 | `outlook98_readonly.nick` | The `one` session, then the file's read-only attribute set, then a second session: Bob → Bob Jones. Outlook didn't write the file. | Alice. |
 | `outlook98_truncated.nick` | The first 200 bytes of the `one` file, then a session: Bob → Bob Jones. Outlook couldn't parse the file and didn't write it. | The 200 bytes, unchanged. |
 | `outlook98_empty.nick` | An empty file, then a session: Bob → Bob Jones. Outlook couldn't parse the file and didn't write it. | 0 bytes, unchanged. |
+| `outlook98_corrupt.nick` | The `one` session, then the file replaced with 17 bytes: a row count of 5 and the text "not a row set"; then a session: Bob typed in a new message. Outlook ended with an access violation in `MSVCRT.DLL` when it checked the name, and didn't write the file (see `Docs/OutlookBugs.md`). | The 17 bytes, unchanged. |
 
 Unless the table says otherwise, the file was at `C:\WINDOWS\APPLICATION DATA\Microsoft\Outlook\Outlook.NICK`, and
 Outlook wrote that path to `NicknamePath` under

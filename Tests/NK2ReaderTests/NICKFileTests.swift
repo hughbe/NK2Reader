@@ -131,6 +131,12 @@ final class NICKFileTests: XCTestCase {
         XCTAssertThrowsError(try self.file("truncated"))
     }
 
+    func testCountsLargerThanTheFile() throws {
+        /// A row count of 5 followed by the text "not a row set". Outlook 98 ended with an access violation when it read
+        /// this file; NK2Reader reports it as malformed.
+        XCTAssertThrowsError(try self.file("corrupt"))
+    }
+
     func testEmptyFile() throws {
         XCTAssertThrowsError(try self.file("empty")) { error in
             guard case NK2ReadError.emptyFile = error else {

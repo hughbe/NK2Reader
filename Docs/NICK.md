@@ -163,6 +163,8 @@ reading and writing, and other programs can only read it.
 - If Outlook can't parse the file, including a file of 0 bytes or a file that ends inside a row, it starts with an
   empty cache, keeps the names picked during the session in memory, and doesn't write the file. The file stays as it
   was until it is deleted or repaired.
+- A file whose counts are larger than the data it holds can instead make Outlook 98 end with an access violation.
+  [OutlookBugs.md](OutlookBugs.md) describes the file that did this.
 
 ### The profile property used before the file
 
