@@ -41,7 +41,7 @@ public struct NK2File {
         self.minorVersionNumber = try dataStream.read(endianess: .littleEndian)
 
         /// Row-set Variable
-        self.rowSet = try RowSet(dataStream: &dataStream)
+        self.rowSet = try RowSet(dataStream: &dataStream, layout: .autocompleteStream)
 
         /// Extra information byte count EI 4
         let extraInformationByteCount: UInt32 = try dataStream.read(endianess: .littleEndian)
@@ -54,21 +54,29 @@ public struct NK2File {
         self.lastModificationTime = try FILETIME(dataStream: &dataStream).date
     }
     
+    /// The file a row set is read from.
+    internal enum Layout {
+        /// An autocomplete stream or .NK2 file (Outlook 2002 and later).
+        case autocompleteStream
+        /// An Outlook 98 or Outlook 2000 nickname file (.NICK).
+        case nicknameFile
+    }
+
     /// https://docs.microsoft.com/en-us/office/client-developer/outlook/mapi/autocomplete-stream
     /// Row-set Layout
     /// The row-set layout is as follows:
     /// The number of rows identifies how many rows come in the next part of the binary stream sequence.
-    private struct RowSet {
+    internal struct RowSet {
         public let rows: [Row]
         
-        public init(dataStream: inout DataStream) throws {
+        public init(dataStream: inout DataStream, layout: Layout) throws {
             /// Number of rows 4
             let numberOfRows: UInt32 = try dataStream.read(endianess: .littleEndian)
             
             var rows: [Row] = []
             rows.reserveCapacity(Int(numberOfRows))
             for _ in 0..<numberOfRows {
-                let row = try Row(dataStream: &dataStream)
+                let row = try Row(dataStream: &dataStream, layout: layout)
                 rows.append(row)
             }
             
@@ -83,20 +91,32 @@ public struct NK2File {
     /// http://portalvhds6gyn3khqwmgzd.blob.core.windows.net/files/NK2/NK2WithBinaryExample.pdf
     public struct Row: MessageStorage {
         internal let properties: [UInt16: Any?]
+
+        /// For a row of a nickname file (.NICK), the properties that Outlook couldn't get when it added the row, by
+        /// property identifier. Each is a PT_ERROR property in the file, and the value is its error code, such as
+        /// MAPI_E_NOT_FOUND (0x8004010F). For a row of an .NK2 file this is empty, and PT_ERROR properties are kept
+        /// with the other properties.
+        public let errorCodes: [UInt16: UInt32]
         
-        fileprivate init(dataStream: inout DataStream) throws {            
+        fileprivate init(dataStream: inout DataStream, layout: Layout) throws {
             /// Number of properties 4
             let numberOfProperties: UInt32 = try dataStream.read(endianess: .littleEndian)
             
             /// Properties Variable
             var properties: [UInt16: Any?] = [:]
+            var errorCodes: [UInt16: UInt32] = [:]
             properties.reserveCapacity(Int(numberOfProperties))
             for _ in 0..<numberOfProperties {
-                let property = try Property(dataStream: &dataStream)
-                properties[property.tag.id] = property.value
+                let property = try Property(dataStream: &dataStream, layout: layout)
+                if layout == .nicknameFile && property.tag.type == .errorCode {
+                    errorCodes[property.tag.id] = property.value as? UInt32
+                } else {
+                    properties[property.tag.id] = property.value
+                }
             }
             
             self.properties = properties
+            self.errorCodes = errorCodes
         }
         
         public func getProperty<T>(id: UInt16) -> T? {
@@ -115,7 +135,7 @@ public struct NK2File {
         public let tag: PropertyTag
         public let value: Any?
         
-        public init(dataStream: inout DataStream) throws {
+        public init(dataStream: inout DataStream, layout: Layout) throws {
             /// Property Tag 4
             /// The Property Value Union and the Value Data are to be interpreted based on the property tag in the first 4 bytes of the property
             /// block. This property tag is in the same format as a MAPI property tag. Bits 0 through 15 of the property tag are the property's
@@ -146,6 +166,25 @@ public struct NK2File {
             /// and the Property Value Union. Unlike static values, the data that is stored in the 8-byte Property Value union is irrelevant on
             /// reading. When writing, make sure that you fill these 8 bytes with something. However, the content of the 8 bytes is not
             /// important. In dynamic values, the property tag's type determines how to interpret the Value Data.
+            /// Outlook 98 and Outlook 2000 write a value after the first 16 bytes only for PT_STRING8, PT_BINARY and
+            /// PT_CLSID (see Docs/NICK.md). A property of any other type is the 16 bytes alone, and for the types that
+            /// hold a pointer (PT_UNICODE and the multiple-value types) the union is the pointer Outlook had in memory.
+            if layout == .nicknameFile {
+                switch self.tag.type {
+                case .string8, .binary, .guid, .integer16, .integer32, .floating32, .floating64, .boolean, .time,
+                     .integer64, .errorCode, .null:
+                    break
+                case .string, .objectOrEmbeddedTable, .multipleInteger16, .multipleInteger32, .multipleFloating32,
+                     .multipleFloating64, .multipleCurrency, .multipleFloatingTime, .multipleInteger64,
+                     .multipleString8, .multipleString, .multipleTime, .multipleGuid, .multipleBinary:
+                    self.value = nil
+                    return
+                default:
+                    self.value = propertyValueUnion
+                    return
+                }
+            }
+
             switch self.tag.type {
             case .integer16:
                 /// PT_I2
@@ -181,8 +220,16 @@ public struct NK2File {
                 let numberOfBytes: UInt32 = try dataStream.read(endianess: .littleEndian)
                 
                 /// Bytes to be interpreted as an ANSI string (includes NULL terminator) n
-                self.value = try dataStream.readString(count: Int(numberOfBytes) - 1, encoding: .ascii)!
-                dataStream.position += 1
+                /// Outlook 98 and Outlook 2000 write an empty string as a count of 0 and no bytes.
+                if numberOfBytes == 0 {
+                    self.value = ""
+                } else if layout == .nicknameFile {
+                    let bytes = try dataStream.readBytes(count: Int(numberOfBytes))
+                    self.value = String(bytes: bytes.prefix { $0 != 0 }, encoding: .windowsCP1252)
+                } else {
+                    self.value = try dataStream.readString(count: Int(numberOfBytes) - 1, encoding: .ascii)!
+                    dataStream.position += 1
+                }
             case .string:
                 /// PT_UNICODE
                 /// Number of bytes n 4
