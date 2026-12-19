@@ -18,3 +18,15 @@ for row in files.rows {
     print(row.displayName!)
 }
 ```
+
+Outlook 98 and Outlook 2000 keep the nickname cache in a `.NICK` file instead. `NICKFile` reads one:
+
+```swift
+let file = try NICKFile(data: Data(contentsOf: URL(fileURLWithPath: "<path-to-file>.NICK")))
+for row in file.rows {
+    print(row.nickName!, row.emailAddress!)
+}
+```
+
+[Docs/NICK.md](Docs/NICK.md) describes the `.NICK` format, where Outlook keeps the file, the registry values that
+control it, and which versions of Outlook read and write it. [Docs/OutlookBugs.md](Docs/OutlookBugs.md) lists the ways Outlook mishandles the file.
