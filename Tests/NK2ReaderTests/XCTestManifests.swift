@@ -6,6 +6,7 @@ public func allTests() -> [XCTestCaseEntry] {
         testCase(DumpFileTests.allTests),
         testCase(NK2FileTests.allTests),
         testCase(NICKFileTests.allTests),
+        testCase(SavedFileTests.allTests),
     ]
 }
 #endif

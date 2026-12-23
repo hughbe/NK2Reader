@@ -10,14 +10,27 @@ import Foundation
 import MAPI
 import WindowsDataTypes
 
+/// The autocomplete list, the names and addresses that Outlook 2002 and later suggest in an address box.
+///
+/// Outlook 2002, 2003 and 2007 keep it in an .NK2 file, with major version 10. Outlook 2010 and later keep it in a
+/// stream with major version 12, in the mailbox and in a local file named "Stream_Autocomplete_…dat". The two differ
+/// only in the header and the end.
+///
+/// See Docs/NK2.md for the format, and
 /// https://docs.microsoft.com/en-us/office/client-developer/outlook/mapi/autocomplete-stream
 public struct NK2File {
     private let metadata: UInt32
-    private let majorVersionNumber: UInt32
-    private let minorVersionNumber: UInt32
+    /// 10 in an .NK2 file and 12 in the stream of Outlook 2010 and later.
+    public let majorVersionNumber: UInt32
+    /// 0 in Outlook 2002's files and in the stream, and 1 in the files of Outlook 2003 and 2007. Outlook ignores it.
+    public let minorVersionNumber: UInt32
     private let rowSet: RowSet
     private let extraInformation: [UInt8]
-    private let lastModificationTime: Date
+    /// When the list was last changed. Outlook 2002's files don't have it.
+    public let lastModificationTime: Date?
+    /// The bytes after the list. Outlook 2002 to 2007 write an .NK2 file over the old one from its start and don't shorten
+    /// it, so bytes of a longer earlier list can follow.
+    public let unusedBytes: Data
     public var rows: [Row] {
         return rowSet.rows
     }
@@ -36,6 +49,9 @@ public struct NK2File {
         
         /// Major Version Number 4
         self.majorVersionNumber = try dataStream.read(endianess: .littleEndian)
+        guard self.majorVersionNumber == 10 || self.majorVersionNumber == 12 else {
+            throw NK2ReadError.unsupportedVersion(majorVersion: self.majorVersionNumber)
+        }
         
         /// Minor Version Number 4
         self.minorVersionNumber = try dataStream.read(endianess: .littleEndian)
@@ -44,14 +60,30 @@ public struct NK2File {
         self.rowSet = try RowSet(dataStream: &dataStream, layout: .autocompleteStream)
 
         /// Extra information byte count EI 4
-        let extraInformationByteCount: UInt32 = try dataStream.read(endianess: .littleEndian)
-        
         /// Extra information EI
-        self.extraInformation = try dataStream.readBytes(count: Int(extraInformationByteCount))
-        
         /// Metadata 8
         /// Last written/modification date and time
-        self.lastModificationTime = try FILETIME(dataStream: &dataStream).date
+        /// Outlook 2002 writes the count, which is 0, and no time. Its files are the ones with version 10.0.
+        let hasTime = self.majorVersionNumber != 10 || self.minorVersionNumber != 0
+        func readEnd() throws -> ([UInt8], Date?) {
+            let extraInformationByteCount: UInt32 = try dataStream.read(endianess: .littleEndian)
+            let extraInformation = try dataStream.readBytes(count: Int(extraInformationByteCount))
+            return (extraInformation, hasTime ? try FILETIME(dataStream: &dataStream).date : nil)
+        }
+
+        do {
+            (self.extraInformation, self.lastModificationTime) = try readEnd()
+        } catch {
+            /// Outlook 2002 to 2007 load an .NK2 file that ends after its rows. Outlook 2010 and later refuse such a stream.
+            guard self.majorVersionNumber == 10 else {
+                throw error
+            }
+
+            self.extraInformation = []
+            self.lastModificationTime = nil
+        }
+
+        self.unusedBytes = Data(try dataStream.readBytes(count: dataStream.remainingCount))
     }
     
     /// The file a row set is read from.
@@ -74,7 +106,6 @@ public struct NK2File {
             let numberOfRows: UInt32 = try dataStream.read(endianess: .littleEndian)
             
             var rows: [Row] = []
-            rows.reserveCapacity(Int(numberOfRows))
             for _ in 0..<numberOfRows {
                 let row = try Row(dataStream: &dataStream, layout: layout)
                 rows.append(row)
@@ -105,13 +136,13 @@ public struct NK2File {
             /// Properties Variable
             var properties: [UInt16: Any?] = [:]
             var errorCodes: [UInt16: UInt32] = [:]
-            properties.reserveCapacity(Int(numberOfProperties))
             for _ in 0..<numberOfProperties {
                 let property = try Property(dataStream: &dataStream, layout: layout)
                 if layout == .nicknameFile && property.tag.type == .errorCode {
                     errorCodes[property.tag.id] = property.value as? UInt32
-                } else {
-                    properties[property.tag.id] = property.value
+                } else if properties[property.tag.id] == nil {
+                    /// Outlook keeps a repeated property, and finds the first one when it looks for it.
+                    properties[property.tag.id] = .some(property.value)
                 }
             }
             
@@ -148,172 +179,80 @@ public struct NK2File {
             
             /// Property Value Union 8
             let propertyValueUnion: UInt64 = try dataStream.read(endianess: .littleEndian)
-            
-            func reinterpret_cast<T>(to: T.Type) -> T {
-                var data = propertyValueUnion
-                return withUnsafePointer(to: &data) {
-                    $0.withMemoryRebound(to: to, capacity: 1) {
-                        $0.pointee
-                    }
-                }
-            }
-            
-            /// Static Value
-            /// Some properties have no Value Data and only have data in the union. The following property types (which come from the
-            /// Property Tag) should interpret the 8-byte Property Union data as follows:
-            /// Dynamic Values
-            /// Other properties have data in a Value Data block after the first 16 bytes that contain the Property Tag, the Reserved Data,
-            /// and the Property Value Union. Unlike static values, the data that is stored in the 8-byte Property Value union is irrelevant on
-            /// reading. When writing, make sure that you fill these 8 bytes with something. However, the content of the 8 bytes is not
-            /// important. In dynamic values, the property tag's type determines how to interpret the Value Data.
-            /// Outlook 98 and Outlook 2000 write a value after the first 16 bytes only for PT_STRING8, PT_BINARY and
-            /// PT_CLSID (see Docs/NICK.md). A property of any other type is the 16 bytes alone, and for the types that
-            /// hold a pointer (PT_UNICODE and the multiple-value types) the union is the pointer Outlook had in memory.
-            if layout == .nicknameFile {
-                switch self.tag.type {
-                case .string8, .binary, .guid, .integer16, .integer32, .floating32, .floating64, .boolean, .time,
-                     .integer64, .errorCode, .null:
-                    break
-                case .string, .objectOrEmbeddedTable, .multipleInteger16, .multipleInteger32, .multipleFloating32,
-                     .multipleFloating64, .multipleCurrency, .multipleFloatingTime, .multipleInteger64,
-                     .multipleString8, .multipleString, .multipleTime, .multipleGuid, .multipleBinary:
-                    self.value = nil
-                    return
-                default:
-                    self.value = propertyValueUnion
-                    return
-                }
+            let low = UInt32(truncatingIfNeeded: propertyValueUnion)
+
+            func readData() throws -> [UInt8] {
+                let numberOfBytes: UInt32 = try dataStream.read(endianess: .littleEndian)
+                return try dataStream.readBytes(count: Int(numberOfBytes))
             }
 
-            switch self.tag.type {
-            case .integer16:
-                /// PT_I2
-                /// short int
-                self.value = reinterpret_cast(to: UInt16.self)
-            case .integer32:
-                /// PT_LONG
-                /// long
-                self.value = reinterpret_cast(to: UInt32.self)
-            case .floating32:
-                /// PT_R4
-                /// float
-                self.value = reinterpret_cast(to: Float.self)
-            case .floating64:
-                /// PT_DOUBLE
-                /// double
-                self.value = reinterpret_cast(to: Double.self)
-            case .boolean:
-                /// PT_BOOLEAN
-                /// short int
-                self.value = reinterpret_cast(to: UInt16.self) != 00
-            case .time:
-                /// PT_SYSTIME
-                /// FILETIME
-                self.value = reinterpret_cast(to: FILETIME.self).date
-            case .integer64:
-                /// PT_I8
-                /// LARGE_INTEGER
-                self.value = propertyValueUnion
-            case .string8:
-                /// PT_STRING8
-                /// Number of bytes n 4
-                let numberOfBytes: UInt32 = try dataStream.read(endianess: .littleEndian)
-                
-                /// Bytes to be interpreted as an ANSI string (includes NULL terminator) n
-                /// Outlook 98 and Outlook 2000 write an empty string as a count of 0 and no bytes.
-                if numberOfBytes == 0 {
-                    self.value = ""
-                } else if layout == .nicknameFile {
-                    let bytes = try dataStream.readBytes(count: Int(numberOfBytes))
-                    self.value = String(bytes: bytes.prefix { $0 != 0 }, encoding: .windowsCP1252)
-                } else {
-                    self.value = try dataStream.readString(count: Int(numberOfBytes) - 1, encoding: .ascii)!
-                    dataStream.position += 1
+            /// PT_STRING8: the number of bytes and the bytes, with a NULL terminator. The text ends at the first NULL.
+            func readString8() throws -> String {
+                let bytes = try readData().prefix { $0 != 0 }
+                /// Windows-1252 leaves five bytes undefined, which make the whole conversion fail.
+                return String(bytes: bytes, encoding: .windowsCP1252) ?? String(bytes: bytes, encoding: .isoLatin1)!
+            }
+
+            /// PT_UNICODE: the same with UTF-16 code units. An odd last byte isn't part of a code unit, and half of a
+            /// surrogate pair becomes U+FFFD.
+            func readString() throws -> String {
+                let bytes = try readData()
+                let units = stride(from: 0, to: bytes.count - 1, by: 2).map { UInt16(bytes[$0]) | UInt16(bytes[$0 + 1]) << 8 }
+                return String(decoding: units.prefix { $0 != 0 }, as: UTF16.self)
+            }
+
+            func readValues<T>(_ read: () throws -> T) throws -> [T] {
+                let numberOfValues: UInt32 = try dataStream.read(endianess: .littleEndian)
+                var values: [T] = []
+                for _ in 0..<numberOfValues {
+                    values.append(try read())
                 }
-            case .string:
-                /// PT_UNICODE
-                /// Number of bytes n 4
-                let numberOfBytes: UInt32 = try dataStream.read(endianess: .littleEndian)
-                
-                /// Bytes to be interpreted as an UNICODE string (includes NULL terminator) n
-                self.value = try dataStream.readString(count: Int(numberOfBytes) - 2, encoding: .utf16LittleEndian)!
-                dataStream.position += 2
-            case .guid:
-                /// PT_CLSID
-                /// Bytes to be interpreted as a GUID 16
+
+                return values
+            }
+
+            /// Dynamic Values
+            /// Some properties have data in a Value Data block after the first 16 bytes that contain the Property Tag, the Reserved
+            /// Data, and the Property Value Union. The union is then whatever was in memory, such as a pointer. In an .NK2 file or a
+            /// stream these are PT_STRING8, PT_UNICODE, PT_CLSID, PT_BINARY, PT_MV_BINARY, PT_MV_STRING8 and PT_MV_UNICODE. Outlook
+            /// 98 and Outlook 2000 write data only for PT_STRING8, PT_BINARY and PT_CLSID (see Docs/NICK.md).
+            /// Static Values
+            /// A property of any other type is the 16 bytes alone, with its value in the union. For the types that hold a
+            /// pointer (PT_OBJECT and the other multiple-value types), the value is lost.
+            switch (self.tag.type, layout) {
+            case (.string8, _):
+                self.value = try readString8()
+            case (.guid, _):
                 self.value = try GUID(dataStream: &dataStream)
-            case .binary:
-                /// PT_BINARY
-                /// Number of bytes n 4
-                let numberOfBytes: UInt32 = try dataStream.read(endianess: .littleEndian)
-                
-                /// Bytes to be interpreted as a byte array n
-                self.value = Data(try dataStream.readBytes(count: Int(numberOfBytes)))
-            case .errorCode:
-                self.value = reinterpret_cast(to: UInt32.self)
-            case .multipleBinary:
-                /// PT_MV_BINARY
-                /// Number of binary arrays X 4
-                let numberOfBinaryArrays: UInt32 = try dataStream.read(endianess: .littleEndian)
-                
-                /// A run of bytes that contains X binary arrays. Each array should be interpreted exactly like the PT_BINARY byte run.
-                var results: [Data] = []
-                results.reserveCapacity(Int(numberOfBinaryArrays))
-                for _ in 0..<numberOfBinaryArrays {
-                    /// PT_BINARY
-                    /// Number of bytes n 4
-                    let numberOfBytes: UInt32 = try dataStream.read(endianess: .littleEndian)
-                    
-                    /// Bytes to be interpreted as a byte array n
-                    let result = Data(try dataStream.readBytes(count: Int(numberOfBytes)))
-                    results.append(result)
-                }
-                
-                self.value = results
-            case .multipleString8:
-                /// PT_MV_STRING8 (Outlook 2007, Outlook 2010, and Outlook 2013)
-                /// Number of ANSI strings X 4
-                let numberOfAnsiStrings: UInt32 = try dataStream.read(endianess: .littleEndian)
-                
-                /// A run of bytes that contains X ANSI strings. Each string should be interpreted exactly like the PT_STRING8 byte run.
-                var results: [String] = []
-                results.reserveCapacity(Int(numberOfAnsiStrings))
-                for _ in 0..<numberOfAnsiStrings {
-                    /// PT_STRING8
-                    /// Number of bytes n 4
-                    let numberOfBytes: UInt32 = try dataStream.read(endianess: .littleEndian)
-                    
-                    /// Bytes to be interpreted as an ANSI string (includes NULL terminator) n
-                    let result = try dataStream.readString(count: Int(numberOfBytes) - 1, encoding: .ascii)!
-                    dataStream.position += 1
-                    results.append(result)
-                }
-                
-                self.value = results
-            case .multipleString:
-                /// PT_MV_UNICODE (Outlook 2007, Outlook 2010, Outlook 2013)
-                /// Number of UNICODE strings X 4
-                let numberOfUnicodeStrings: UInt32 = try dataStream.read(endianess: .littleEndian)
-                
-                /// A run of bytes that contains X UNICODE strings. Each string should be interpreted exactly like the PT_UNICODE byte run.
-                var results: [String] = []
-                results.reserveCapacity(Int(numberOfUnicodeStrings))
-                for _ in 0..<numberOfUnicodeStrings {
-                    /// PT_UNICODE
-                    /// Number of bytes n 4
-                    let numberOfBytes: UInt32 = try dataStream.read(endianess: .littleEndian)
-                    
-                    /// Bytes to be interpreted as an UNICODE string (includes NULL terminator) n
-                    let result = try dataStream.readString(count: Int(numberOfBytes) - 2, encoding: .utf16LittleEndian)!
-                    dataStream.position += 2
-                    results.append(result)
-                }
-                
-                self.value = results
-            case .null:
+            case (.binary, _):
+                self.value = Data(try readData())
+            case (.string, .autocompleteStream):
+                self.value = try readString()
+            case (.multipleBinary, .autocompleteStream):
+                self.value = try readValues { Data(try readData()) }
+            case (.multipleString8, .autocompleteStream):
+                self.value = try readValues(readString8)
+            case (.multipleString, .autocompleteStream):
+                self.value = try readValues(readString)
+            case (.integer16, _):
+                self.value = UInt16(truncatingIfNeeded: propertyValueUnion)
+            case (.integer32, _), (.errorCode, _):
+                self.value = low
+            case (.floating32, _):
+                self.value = Float(bitPattern: low)
+            case (.floating64, _):
+                self.value = Double(bitPattern: propertyValueUnion)
+            case (.boolean, _):
+                self.value = UInt16(truncatingIfNeeded: propertyValueUnion) != 0
+            case (.time, _):
+                self.value = FILETIME(dwLowDateTime: low, dwHighDateTime: UInt32(propertyValueUnion >> 32)).date
+            case (.null, _), (.string, _), (.objectOrEmbeddedTable, _), (.multipleInteger16, _), (.multipleInteger32, _),
+                 (.multipleFloating32, _), (.multipleFloating64, _), (.multipleCurrency, _), (.multipleFloatingTime, _),
+                 (.multipleInteger64, _), (.multipleString8, _), (.multipleString, _), (.multipleTime, _),
+                 (.multipleGuid, _), (.multipleBinary, _):
                 self.value = nil
             default:
-                fatalError("NYI: \(tag.type)")
+                self.value = propertyValueUnion
             }
         }
     }

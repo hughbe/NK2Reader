@@ -1,12 +1,13 @@
 # The Outlook 98 and Outlook 2000 nickname file (.NICK)
 
 Outlook 98 and Outlook 2000 keep their nickname cache in a file with the extension `.NICK`. Outlook 2002 replaced
-it with the `.NK2` file that `NK2File` reads. `NICKFile` reads a `.NICK` file.
+it with the `.NK2` file that `NK2File` reads and [NK2.md](NK2.md) describes. `NICKFile` reads a `.NICK` file.
 
 This document describes the file's layout, where Outlook keeps it, the registry values that control it, and which
 versions of Outlook read and write it. It was worked out from Outlook 98's code (OUTLLIB.DLL 8.5) and from files
 Outlook 98 wrote while it ran in a Windows emulator. `Tests/NK2ReaderTests/Resources/outlook98/MANIFEST.md` lists
-those files and the steps that made each one.
+those files and the steps that made each one. Outlook 2000's own load and save functions were also run, on those files and
+on made-up ones.
 
 ## What the cache holds
 
@@ -105,7 +106,8 @@ Outlook adds a row only for an entry whose object type is `MAPI_MAILUSER` (6) or
 
 Outlook writes the cache over the existing file, starting at offset 0, and doesn't set the file's end. When the new
 row set is shorter than the file, the end of the earlier contents stays in the file after it. `NICKFile` returns
-these bytes as `unusedBytes`. In the emulator runs, a file that held three rows was written with one row, and the
+these bytes as `unusedBytes`. Outlook 2000 does the same, except that it sets the file's length to 0 when there is no cache
+to write. In the emulator runs, a file that held three rows was written with one row, and the
 file kept its length of 1,099 bytes: 371 bytes of row set and 728 bytes left from before.
 
 ## Where Outlook keeps the file
@@ -164,7 +166,7 @@ reading and writing, and other programs can only read it.
   empty cache, keeps the names picked during the session in memory, and doesn't write the file. The file stays as it
   was until it is deleted or repaired.
 - A file whose counts are larger than the data it holds can instead make Outlook 98 end with an access violation.
-  [OutlookBugs.md](OutlookBugs.md) describes the file that did this.
+  [OutlookBugs.md](OutlookBugs.md) describes the file that did this, and why.
 
 ### The profile property used before the file
 
@@ -192,20 +194,18 @@ loaded cache of three rows to its first row.
 | --- | --- | --- |
 | Outlook 97 | 8.0 and 8.01 | None. The name check resolves typed names against the address books only. |
 | Outlook 98 | 8.5 | `.NICK` file, as described here. |
-| Outlook 2000 | 9.0 | `.NICK` file. Its code builds the name the same way (`outlook.nick` as the default, the profile name and `.NICK`) and writes the properties with the same layout. |
-| Outlook 2002 | 10.0 | `.NK2` file. |
-| Outlook 2003 | 11.0 | `.NK2` file. |
+| Outlook 2000 | 9.0 | `.NICK` file. It builds the name the same way, reads all of Outlook 98's sample files that Outlook 98 can read, and writes the same layout. Unlike Outlook 98, it loads a file that ends inside a row (see [OutlookBugs.md](OutlookBugs.md)), and it writes to a file that had 0 bytes. |
+| Outlook 2002, 2003 and 2007 | 10.0 and later | `.NK2` file. |
+| Outlook 2010 and later | None: the code is in OUTLOOK.EXE | A stream in the mailbox. |
 
 Outlook 2002 and Outlook 2003 build the file name with `.NK2` (default `outlook.nk2`). When they load the cache they
 first try the `.NK2` file, which must start with `0xBAADF00D` and have major version `0x0A`. If there is no `.NK2`
 file, they read the `.NICK` file with the same name, then the profile property described above. After reading a
-`.NICK` file, they close it. When they write the cache, they create the `.NK2` file and set its end after the data,
-so an `.NK2` file has no bytes left from earlier contents.
+`.NICK` file, they close it. When they write the cache, they create the `.NK2` file.
 
 The `.NK2` file's row set has the same layout as the `.NICK` file's, with these differences: `PT_UNICODE` strings
-and the multiple-value types have their data after the structure, the strings are usually `PT_UNICODE`, and the row
-set is between a header (`0xBAADF00D`, major and minor version) and a footer (an extra information block and the
-time the file was written).
+and lists of strings and binary values have their data after the structure, the strings are usually `PT_UNICODE`, and
+the row set is between a header and an end, which [NK2.md](NK2.md) describes.
 
 ## Sources in Outlook 98's code
 
