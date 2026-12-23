@@ -167,7 +167,7 @@ final class NK2FileTests: XCTestCase {
 
             XCTAssertEqual("pstreadertests@outlook.com", file.rows[1].smtpAddress!)
             XCTAssertEqual("pstreadertests@outlook.com", file.rows[1].displayName!)
-            XCTAssertNil(file.rows[1].getProperty(id: .unknown0x0000)!)
+            XCTAssertNil(file.rows[1].getProperty(id: .unknown0x0000) as UInt32?)
             XCTAssertEqual(0x00000000, file.rows[1].recipientResourceState)
             XCTAssertEqual(.bccRecipient, file.rows[1].recipientType!)
             XCTAssertEqual("EX", file.rows[1].addressType!)
